@@ -100,8 +100,10 @@ export class LinkedInApiClient {
           if (Array.isArray(value)) {
             // Arrays need List() wrapper
             queryParts.push(`${key}=List(${value.map(v => encodeURIComponent(v)).join(',')})`);
-          } else if (key === 'fields' || key === 'dateRange') {
-            // Fields and dateRange should not have their internal commas/colons encoded
+          } else if (key === 'fields' || key === 'dateRange' || key === 'search') {
+            // Fields, dateRange and search are Rest.li 2.0 structures: their
+            // parentheses, commas and colons must reach LinkedIn unencoded.
+            // Values inside them are encoded by whoever builds the string.
             queryParts.push(`${key}=${value}`);
           } else {
             queryParts.push(`${key}=${encodeURIComponent(String(value))}`);
@@ -233,6 +235,50 @@ export class LinkedInApiClient {
   }
 
   /**
+   * Builds the `search` parameter for LinkedIn's search finders in Rest.li 2.0
+   * form, e.g. `(status:(values:List(ACTIVE,PAUSED)),type:(values:List(BUSINESS)))`.
+   *
+   * The older dotted form (`search.status.values=List(ACTIVE)`) is rejected by
+   * the versioned API with 400 "Invalid param", which is why filtered
+   * list_campaigns calls used to come back empty.
+   *
+   * @param filters - Field name to the values to match. Empty or missing lists
+   *   are left out. Each value is URL-encoded, so URNs such as
+   *   urn:li:sponsoredCampaignGroup:123 are safe to pass as they are.
+   * @returns The search string, or undefined when no filter has values.
+   */
+  private static buildSearchFilter(filters: Record<string, string[] | undefined>): string | undefined {
+    const parts = Object.entries(filters)
+      .filter(([, values]) => values && values.length > 0)
+      .map(([field, values]) => `${field}:(values:List(${values!.map(v => encodeURIComponent(v)).join(',')}))`);
+    return parts.length > 0 ? `(${parts.join(',')})` : undefined;
+  }
+
+  /**
+   * Runs a `q=search` finder and follows LinkedIn's cursor paging
+   * (pageSize / pageToken / metadata.nextPageToken) until every result is read.
+   * Without this, LinkedIn returns only its default first page.
+   *
+   * @param endpoint - The finder's REST path, e.g. /rest/adAccounts/123/adCampaigns.
+   * @param search - A string from buildSearchFilter, or undefined for no filter.
+   * @param maxPages - Safety stop so a paging bug cannot loop forever.
+   * @returns All elements across every page.
+   */
+  private async searchAll<T>(endpoint: string, search: string | undefined, maxPages = 50): Promise<T[]> {
+    const results: T[] = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const response = await this.request<LinkedInApiResponse<T>>(endpoint, {
+        params: { q: 'search', search, pageSize: 100, pageToken },
+      });
+      results.push(...(response.elements || []));
+      pageToken = response.metadata?.nextPageToken;
+      if (!pageToken || (response.elements || []).length === 0) break;
+    }
+    return results;
+  }
+
+  /**
    * Formats a date string (YYYY-MM-DD) into LinkedIn's date format.
    */
   private formatDateRange(startDate: string, endDate?: string): string {
@@ -257,20 +303,12 @@ export class LinkedInApiClient {
     type?: string;
     includeTest?: boolean;
   } = {}): Promise<AdAccount[]> {
-    const params: Record<string, string | string[]> = {
-      q: 'search',
-    };
+    const search = LinkedInApiClient.buildSearchFilter({
+      status: options.status,
+      type: options.type ? [options.type] : undefined,
+    });
 
-    if (options.status?.length) {
-      params['search.status.values'] = options.status;
-    }
-    if (options.type) {
-      params['search.type.values'] = [options.type];
-    }
-
-    const response = await this.request<LinkedInApiResponse<AdAccount>>('/rest/adAccounts', { params });
-
-    let accounts = response.elements || [];
+    let accounts = await this.searchAll<AdAccount>('/rest/adAccounts', search);
 
     // Filter out test accounts unless explicitly requested
     if (!options.includeTest) {
@@ -296,24 +334,14 @@ export class LinkedInApiClient {
     campaignGroupIds?: string[];
     status?: string[];
   } = {}): Promise<Campaign[]> {
-    const params: Record<string, string | string[]> = {
-      q: 'search',
-    };
+    const search = LinkedInApiClient.buildSearchFilter({
+      campaignGroup: options.campaignGroupIds?.map(id => `urn:li:sponsoredCampaignGroup:${id}`),
+      status: options.status,
+    });
 
-    if (options.campaignGroupIds?.length) {
-      params['search.campaignGroup.values'] = options.campaignGroupIds.map(id => `urn:li:sponsoredCampaignGroup:${id}`);
-    }
-    if (options.status?.length) {
-      params['search.status.values'] = options.status;
-    }
-
-    try {
-      const response = await this.request<LinkedInApiResponse<Campaign>>(`/rest/adAccounts/${accountId}/adCampaigns`, { params });
-      return response.elements || [];
-    } catch (error) {
-      console.error('Failed to fetch campaigns:', error);
-      return [];
-    }
+    // Errors are thrown, not swallowed: an empty list must mean "no campaigns",
+    // never "LinkedIn rejected the request".
+    return this.searchAll<Campaign>(`/rest/adAccounts/${accountId}/adCampaigns`, search);
   }
 
   /**
@@ -357,16 +385,8 @@ export class LinkedInApiClient {
   async listCampaignGroups(accountId: string, options: {
     status?: string[];
   } = {}): Promise<CampaignGroup[]> {
-    const params: Record<string, string | string[]> = {
-      q: 'search',
-    };
-
-    if (options.status?.length) {
-      params['search.status.values'] = options.status;
-    }
-
-    const response = await this.request<LinkedInApiResponse<CampaignGroup>>(`/rest/adAccounts/${accountId}/adCampaignGroups`, { params });
-    return response.elements || [];
+    const search = LinkedInApiClient.buildSearchFilter({ status: options.status });
+    return this.searchAll<CampaignGroup>(`/rest/adAccounts/${accountId}/adCampaignGroups`, search);
   }
 
   /**

@@ -211,6 +211,10 @@ export interface LinkedInApiResponse<T> {
       href: string;
     }>;
   };
+  /** Cursor paging used by the search finders (adAccounts, adCampaigns, adCampaignGroups). */
+  metadata?: {
+    nextPageToken?: string;
+  };
 }
 
 export interface LinkedInApiError {
@@ -482,7 +486,7 @@ export interface DeleteCampaignGroupInput {
 export interface ListCampaignsInput {
   accountId: string;
   campaignGroupIds?: string[];
-  status?: Array<'ACTIVE' | 'PAUSED' | 'ARCHIVED' | 'DRAFT' | 'CANCELED'>;
+  status?: Array<'ACTIVE' | 'PAUSED' | 'COMPLETED' | 'ARCHIVED' | 'DRAFT' | 'CANCELED'>;
 }
 
 export interface UploadImageInput {

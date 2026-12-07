@@ -849,7 +849,7 @@ export const listCampaignsTool: Tool = {
         type: 'array',
         items: {
           type: 'string',
-          enum: ['ACTIVE', 'PAUSED', 'ARCHIVED', 'DRAFT', 'CANCELED'],
+          enum: ['ACTIVE', 'PAUSED', 'COMPLETED', 'ARCHIVED', 'DRAFT', 'CANCELED'],
         },
         description: 'Filter by campaign status. If omitted, returns all statuses.',
       },
